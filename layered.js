@@ -29,6 +29,22 @@ export function minWidth(mask, nx, ny) {
   return m;
 }
 
+// Narrowest strip (mm: twice the distance from a cell centre to the nearest hole centre, less one cell; capped at cap) that any wide part (>= cap) hangs on to reach the rim ring.
+// The square opening above misses diagonal staircases (0.57 mm on the 0.4 nozzle, measured in a sliced file), so this measures by distance.
+function neckMM(solid, ring, nx, ny, cw, ch, cap) {
+  const c = Math.min(cw, ch), K = Math.ceil(cap / c) + 1, d = new Float32Array(nx * ny), par = new Int32Array(nx * ny).fill(-1), body = new Int32Array(nx * ny);
+  for (let p = 0; p < nx * ny; p++) if (solid[p]) { const x = p % nx, y = (p / nx) | 0; let r = (cap + c) / 2;
+    for (let dy = -K; dy <= K; dy++) for (let dx = -K; dx <= K; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < nx && Y < ny && !solid[Y * nx + X]) r = Math.min(r, Math.hypot(dx * cw, dy * ch)); }
+    d[p] = ring[p] ? Infinity : r; body[p] = r >= (cap + c) / 2 - 1e-9 && !ring[p] ? 1 : 0; }
+  const f = (a) => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; }, R = -2;   // body[root] = wide cells not yet joined to the ring; R marks the ring's root
+  let neck = cap;
+  for (const p of [...d.keys()].filter((p) => solid[p]).sort((a, b) => d[b] - d[a])) { par[p] = p; if (ring[p]) body[p] = R;
+    for (const q of [p % nx ? p - 1 : -1, (p + 1) % nx ? p + 1 : -1, p - nx, p + nx]) { if (q < 0 || q >= nx * ny || par[q] < 0) continue; const a = f(p), b = f(q); if (a === b) continue;
+      if ((body[a] === R) !== (body[b] === R) && Math.max(body[a], body[b]) > 0) neck = Math.min(neck, 2 * d[p] - c);
+      par[b] = a; body[a] = body[a] === R || body[b] === R ? R : body[a] + body[b]; } }
+  return neck;
+}
+
 // Remove diagonal-only contacts (an edge would be shared by 4 faces and the solid would not be closed).
 // Two keys: solid-vs-hole at the base level, and colour at the picture level. Ring cells are never changed.
 function fixCorners(L, nx, ny, ring) {
@@ -138,6 +154,7 @@ export function layeredCard(image, layers, opts = {}) {
       settled = ch0 === 0;
     }
     const solid = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0));
+    const neck = neckMM(solid, ring, nx, ny, cw, ch, 2 * nozzle);
     const rim = k < N - 1;   // the front piece needs no raised rim
     const parts = [];
     for (let ci = 0; ci < palette.length; ci++) {
@@ -146,7 +163,7 @@ export function layeredCard(image, layers, opts = {}) {
       const occ = [ci === b ? solid : new Uint8Array(nx * ny), mine, ci === b && rim ? ring : new Uint8Array(nx * ny)];
       parts.push({ label: `${layers.names[k]} colour ${ci + 1} ${palette[ci]}${ci === b ? ' (backing)' : ''}`, rgb: palette[ci].slice(1), index: ci, mesh: voxelMesh(occ, nx, ny, Z, cw, ch, W, H) });
     }
-    pieces.push({ name: layers.names[k], order: k, parts, size: { w: W, h: H, t: rim ? T + GAP : T }, stats: { nx, ny, solid, settled, bridges, minCut: mc } });
+    pieces.push({ name: layers.names[k], order: k, parts, size: { w: W, h: H, t: rim ? T + GAP : T }, stats: { nx, ny, solid, settled, bridges, minCut: mc, neck } });
   }
   return { pieces, stack: { gap: GAP, total: N * T + (N - 1) * GAP }, stats: { specks, minCutCells: mc, rimCells: rc, cell, T, PIC, RIM_MM } };
 }

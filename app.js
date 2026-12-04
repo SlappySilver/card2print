@@ -74,7 +74,7 @@ let dlUrl = null;
 
 async function buildCard(kind, card, opts) {
   const { nozzle, colours } = opts, { image } = card;
-  let items, rgbs;
+  let items, rgbs, warn = '';
   if (kind === 'flat') {
     const r = flatCard(image, { palette: colours, nozzle });
     rgbs = colours.map((c) => c.slice(1));
@@ -100,6 +100,7 @@ async function buildCard(kind, card, opts) {
     await paint();
     const r = layeredCard(image, layers, { palette: colours, nozzle });
     rgbs = colours.map((c) => c.slice(1));
+    for (const pc of r.pieces) if (pc.stats.neck < 2 * nozzle - 1e-9) warn += ` Warning: the ${pc.name} piece holds on by a strip about ${pc.stats.neck.toFixed(2)} mm wide (under two nozzle widths, ${(2 * nozzle).toFixed(1)} mm): it may break off.`;
     items = r.pieces.flatMap((pc, k) => pc.parts.map((p, i) => ({
       key: `layered${k}-${i}`, group: pc.name, label: `${pc.name} ${p.label}`, mesh: p.mesh, filament: p.index + 1, rgb: p.rgb,
       cx: CENTRE + (k - (r.pieces.length - 1) / 2) * (pc.size.w + PIECE_GAP), cy: CENTRE,   // side by side, in stacking order
@@ -116,7 +117,7 @@ async function buildCard(kind, card, opts) {
   const dl = $('dl');
   dl.href = dlUrl; dl.download = `${slug(card.match.name + ' ' + card.match.id)}-${kind}.3mf`; dl.hidden = false; built = true;
   const tris = items.reduce((a, it) => a + it.mesh.tris.length / 3, 0);
-  status(`Done: ${items.length} part${items.length > 1 ? 's' : ''}, ${rgbs.length} filament${rgbs.length > 1 ? 's' : ''}, ${tris} triangles, ${(bytes.length / 1048576).toFixed(1)} MB.`);
+  status(`Done: ${items.length} part${items.length > 1 ? 's' : ''}, ${rgbs.length} filament${rgbs.length > 1 ? 's' : ''}, ${tris} triangles, ${(bytes.length / 1048576).toFixed(1)} MB.${warn}`);
   try {   // the 3D view needs three.js from the CDN; the download stands without it
     (await import('./viewer.js')).showPlate({ items, scale: 1 });
     $('viewnote').textContent = `${card.match.name}, ${kind}: ${items.length} part${items.length > 1 ? 's' : ''} on the plate.`;
