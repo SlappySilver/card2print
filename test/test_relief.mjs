@@ -1,5 +1,5 @@
 // node test/test_relief.mjs
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { reliefCard } from '../relief.js';
 import { isClosed, volume, bbox } from './meshcheck.mjs';
 
@@ -52,18 +52,21 @@ for (const nozzle of [0.4, 0.2]) {
 }
 
 // ---- (3) real card
-const { width, height } = JSON.parse(readFileSync(new URL('./fixtures/card.json', import.meta.url)));
-const buf = readFileSync(new URL('./fixtures/card.rgba', import.meta.url));
-const real = { width, height, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.length) };
-const t0 = performance.now(), rr = run(real), sec = (performance.now() - t0) / 1000;
-const rm = rr.parts[0].mesh, vv = rm.verts, nx = 158 + 1, ny = 220 + 1;
-let zmin = Infinity, zmax = -Infinity, slope = 0;
-for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-  const zz = vv[(j * nx + i) * 3 + 2]; zmin = Math.min(zmin, zz); zmax = Math.max(zmax, zz);
-  if (i + 1 < nx) slope = Math.max(slope, Math.abs(vv[(j * nx + i + 1) * 3 + 2] - zz) / (63 / (nx - 1)));
-  if (j + 1 < ny) slope = Math.max(slope, Math.abs(vv[((j + 1) * nx + i) * 3 + 2] - zz) / (88 / (ny - 1)));
-}
-console.log(`REAL ${width}x${height}: ${rm.tris.length / 3} tris, ${sec.toFixed(2)} s, top height ${zmin.toFixed(3)}..${zmax.toFixed(3)} mm (relief used ${(zmax - zmin).toFixed(3)} of 0.6), steepest slope ${slope.toFixed(2)} (${(Math.atan(slope) * 180 / Math.PI).toFixed(0)} deg from flat)`);
-check('real card: closed solid', isClosed(rm));
-check('real card: volume positive and within block', volume(rm) > 63 * 88 * 0.6 && volume(rm) < 63 * 88 * rr.size.t);
-console.log(fails ? `${fails} FAIL` : 'ALL PASS'); process.exit(fails ? 1 : 0);
+let notRun = 0;
+if (existsSync(new URL('./fixtures/card.rgba', import.meta.url)) && existsSync(new URL('./fixtures/card.json', import.meta.url))) {
+  const { width, height } = JSON.parse(readFileSync(new URL('./fixtures/card.json', import.meta.url)));
+  const buf = readFileSync(new URL('./fixtures/card.rgba', import.meta.url));
+  const real = { width, height, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.length) };
+  const t0 = performance.now(), rr = run(real), sec = (performance.now() - t0) / 1000;
+  const rm = rr.parts[0].mesh, vv = rm.verts, nx = 158 + 1, ny = 220 + 1;
+  let zmin = Infinity, zmax = -Infinity, slope = 0;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const zz = vv[(j * nx + i) * 3 + 2]; zmin = Math.min(zmin, zz); zmax = Math.max(zmax, zz);
+    if (i + 1 < nx) slope = Math.max(slope, Math.abs(vv[(j * nx + i + 1) * 3 + 2] - zz) / (63 / (nx - 1)));
+    if (j + 1 < ny) slope = Math.max(slope, Math.abs(vv[((j + 1) * nx + i) * 3 + 2] - zz) / (88 / (ny - 1)));
+  }
+  console.log(`REAL ${width}x${height}: ${rm.tris.length / 3} tris, ${sec.toFixed(2)} s, top height ${zmin.toFixed(3)}..${zmax.toFixed(3)} mm (relief used ${(zmax - zmin).toFixed(3)} of 0.6), steepest slope ${slope.toFixed(2)} (${(Math.atan(slope) * 180 / Math.PI).toFixed(0)} deg from flat)`);
+  check('real card: closed solid', isClosed(rm));
+  check('real card: volume positive and within block', volume(rm) > 63 * 88 * 0.6 && volume(rm) < 63 * 88 * rr.size.t);
+} else { notRun++; console.log('NOT RUN real card: test/fixtures/card.json and card.rgba are missing (see README)'); }
+console.log(fails ? `${fails} FAIL` : 'ALL PASS', `; ${notRun} part(s) NOT RUN`); process.exit(fails ? 1 : 0);
