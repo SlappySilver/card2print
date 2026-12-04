@@ -7,15 +7,15 @@ Nothing to install: you download the file and open it in Bambu Studio.
 ## Use it
 
 1. Type a card's name (`charizard`), or its set and number (`base1 4`, `sv01 1`), press Find, and click the card you mean. Its picture appears.
-2. Choose the kind, the nozzle, how many colours are loaded in the printer and which colours (click a swatch to change it).
-3. Press Build, then "Download for Bambu Studio (.3mf)". The file is named after the card and kind (for example `charizard-base1-4-flat.3mf`).
+2. Choose the kind and the nozzle. For a flat card choose Auto (the tool picks the colours the card needs) or a number of colours from 1 to 12; for the other kinds pick the filament colours (click a swatch).
+3. Press Build. A flat card then shows one colour swatch per colour it chose: click a swatch to put in the colour of the spool you really have (the shapes stay as they are). Then press "Download for Bambu Studio (.3mf)". The file is named after the card and kind (for example `charizard-base1-4-flat.3mf`).
 4. Open it in Bambu Studio and pick your printer before slicing; check the filaments match your AMS slots.
 
 If you change anything after a build, the download button goes away until you press Build again, so the file always matches the screen.
 
 ## The three kinds
 
-- Flat colour card: 63 x 88 mm, 0.8 mm thick, each part of the picture in the nearest of your filament colours, one object.
+- Flat colour card: 63 x 88 mm, one object, the picture split into flat colours that the tool picks (Auto, or the number you choose). Parts too thin to print as a colour of their own are merged into their neighbour, so a fixed number is only met when the card has that many colours big enough to print; if not, the page says how many it could give. It is 0.8 mm thick for up to 4 colours, 1.04 mm for 5 to 8 and 1.28 mm for 9 to 12.
 - Raised relief: one colour (filament 1); a 0.6 mm card with up to 0.6 mm raised where the picture is brighter (brighter parts rise, darker parts stay low).
 - Layered 3D card: 3 pieces (background, character, frame) cut from the picture by a depth model, laid side by side; stack and glue them afterwards.
 
@@ -38,7 +38,7 @@ This has not yet been proven on a real printer. The slicer accepts the file and 
 
 Run it on your own PC: install Node.js (any recent version; no npm install needed), open a terminal in this folder, run `node serve.mjs`, and open http://127.0.0.1:8123/. Stop it with Ctrl+C.
 
-Build and check the site folder the way GitHub does: `node scripts/build_site.mjs` (writes `_site/`; Node 24 recommended). It copies the files the page loads, stamps them with the commit, runs `test_flat`, `test_relief`, `test_layered` and `test/test_site.mjs`, and needs playwright-core and Chrome for the last one: on a PC set `PLAYWRIGHT_DIR` in the shell to a folder whose `node_modules` holds playwright-core (and `CHROME` if Chrome is not at the default path); elsewhere run `npm ci` first. It needs no card pictures, slicer or internet card service, and says `NOT RUN` for what it cannot check.
+Build and check the site folder the way GitHub does: `node scripts/build_site.mjs` (writes `_site/`; Node 24 recommended). It copies the files the page loads, stamps them with the commit, runs `test_flat`, `test_relief`, `test_layered`, `test_swapplan` and `test/test_site.mjs`, and needs playwright-core and Chrome for the last one: on a PC set `PLAYWRIGHT_DIR` in the shell to a folder whose `node_modules` holds playwright-core (and `CHROME` if Chrome is not at the default path); elsewhere run `npm ci` first. It needs no card pictures, slicer or internet card service, and says `NOT RUN` for what it cannot check.
 
 Tests:
 

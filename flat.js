@@ -115,6 +115,18 @@ export function choosePalette(image, { maxColours = 12, margin = 0.2, tail = 1.5
   return { palette, n: palette.length, errors, worsts };
 }
 
+// A fixed number of colours: exactly n colours that survive the clean-up of too-thin patches, as far as the picture has them. The clean-up can
+// merge a colour away, so ask for more (n, n+1, ... n+8) until n survive. Returns { card (flatCard result), got: colours in it, asked: n }; got < n means the picture has no more.
+export function exactCard(image, n, opts = {}) {
+  let best = null;
+  for (let k = n; k <= n + 8; k++) {
+    const palette = choosePalette(image, { exact: k }).palette, card = flatCard(image, { ...opts, palette, thin: true }), got = card.stats.cellsPerColour.filter(Boolean).length;
+    if (got === n) return { card, got, asked: n };
+    if (got < n && (!best || got > best.got)) best = { card, got, asked: n };
+  }
+  return best;
+}
+
 export function flatCard(image, opts) {
   const { nozzle = 0.4, maxColours = 12 } = opts;
   const palette = opts.palette || choosePalette(image, { maxColours }).palette;

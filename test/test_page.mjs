@@ -11,7 +11,7 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { serve } from '../serve.mjs';
-import { madePng } from './madepng.mjs';
+import { madePng, stripedPixels } from './madepng.mjs';
 // playwright-core is not a dependency of this tool: PLAYWRIGHT_DIR names a folder whose node_modules has it (see README).
 const { chromium } = createRequire(process.env.PLAYWRIGHT_DIR ? process.env.PLAYWRIGHT_DIR + '/' : import.meta.url)('playwright-core');
 
@@ -176,6 +176,16 @@ try {
     // a choice changed after a build takes plan and instruction file away with the download
     await pg.selectOption('#ncolours', choice === 'auto' ? '3' : 'auto');
     check(await pg.locator('#plan').isHidden() && await pg.locator('#dlplan').isHidden() && await pg.locator('#dl').isHidden(), `${tag}: changing the colours choice hides the plan, the instruction file and the download`);
+  }
+  // ---- a fixed colour count: the clean-up of too-thin patches must not leave fewer colours than asked when the picture has them
+  for (const [noise, want, say] of [[true, 7, false], [false, 7, true]]) {
+    const tag = `picture with a hair-thin stripe${noise ? ' and noise' : ''}, colours ${want}`;
+    await pick(madePng(6, 490, 683, stripedPixels(noise)));
+    await pg.selectOption('#ncolours', String(want));
+    const got = await build(pg, tag);
+    if (!got) continue;
+    const text = (await lines()).join(String.fromCharCode(10)), have = +(text.match(/This card (?:needs|has) (\d+) colour/) || [])[1];
+    check(noise ? have === want && !/Asked for/.test(got.st) : have === 6 && got.st.includes('Asked for 7 colours, this card only gave 6 that are big enough to print.'), `${tag}: the plan has ${have} colours; ${noise ? 'exactly the 7 asked, no complaint' : 'asked 7, the page says plainly that only 6 are big enough to print'} (${got.st})`);
   }
   // ---- pickers: one per chosen colour, in print order, pre-filled and editable; an edited colour goes into the file and the instructions
   const pickerVals = () => pg.locator('#colours input[type=color]').evaluateAll((els) => els.map((e) => e.value));

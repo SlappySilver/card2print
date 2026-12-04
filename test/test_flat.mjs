@@ -1,6 +1,7 @@
 // node test/test_flat.mjs
 import { readFileSync, existsSync } from 'node:fs';
-import { flatCard, islands, choosePalette } from '../flat.js';
+import { flatCard, islands, choosePalette, exactCard } from '../flat.js';
+import { stripedPixels } from './madepng.mjs';
 import { isClosed, volume, bbox } from './meshcheck.mjs';
 
 let fails = 0, notRun = 0;
@@ -135,6 +136,11 @@ check('5 a feature of 0.97 % of the area in a far colour (teal on red/cream) is 
 // nearly one colour (+-3 noise): one colour, never two near-identical ones
 const oneImg = (() => { const d = new Uint8Array(IW * IH * 4); let s = 5; for (let k = 0; k < IW * IH; k++) { for (let c = 0; c < 3; c++) { s = (s * 1103515245 + 12345) & 0x7fffffff; d[k * 4 + c] = [0x79, 0x8d, 0x5b][c] + ((s >> 16) % 7) - 3; } d[k * 4 + 3] = 255; } return { width: IW, height: IH, data: d }; })();
 const c1 = choosePalette(oneImg);
+// a fixed count survives the thin-patch clean-up: a 2 px stripe of a 7th colour takes one of 7 chosen colours and is merged away, so exactCard asks for one more
+const striped = stripedPixels(true), oldWay = flatCard(striped, { palette: choosePalette(striped, { exact: 7 }).palette, nozzle: 0.4, thin: true }).stats.cellsPerColour.filter(Boolean).length, ex7 = exactCard(striped, 7, { nozzle: 0.4 });
+check('5 exact count: asking choosePalette alone for 7 gives fewer after the clean-up, exactCard gives 7', oldWay < 7 && ex7.got === 7 && ex7.card.order.length === 7, `old way ${oldWay}, exactCard ${ex7.got}`);
+const ex7b = exactCard(stripedPixels(false), 7, { nozzle: 0.4 });
+check('5 exact count: a picture with only 6 printable colours: asked 7, got 6 (said so, not hidden)', ex7b.asked === 7 && ex7b.got === 6, `asked ${ex7b.asked} got ${ex7b.got}`);
 check('5 nearly one colour -> 1 colour', c1.n === 1, c1.palette.join());
 const cx = choosePalette(oneImg, { exact: 4 }), cx6 = choosePalette(flat9, { exact: 6 });
 check('5 exact: 4 on a nearly one colour picture gives 4 colours, exact: 6 on 9 flat colours gives 6', cx.n === 4 && cx6.n === 6 && new Set(cx6.palette).size === 6, `${cx.n} ${cx6.n}`);

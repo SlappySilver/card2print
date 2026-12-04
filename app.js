@@ -1,8 +1,8 @@
 import { search, picture } from './cards.js';
-import { flatCard, choosePalette } from './flat.js';
-import { swapText, colourName } from './swapplan.js';
+import { flatCard, exactCard, choosePalette } from './flat.js';
+import { swapText, colourNames } from './swapplan.js';
 import { reliefCard } from './relief.js';
-import { layeredCard } from './layered.js';
+import { layeredCard, layerWarnings } from './layered.js';
 import { depthLayers } from './depth.js';
 import { projectFile, multiFilamentSettings, CARD_LAYER } from './export3mf.js';
 
@@ -47,7 +47,7 @@ const meanColour = ({ data }) => {   // the one colour of a one-colour card
 // What the page shows and the text file holds: swapText's lines in order, plus what it does not say for a card of 4 colours or fewer.
 function planLines(plan) {
   const lines = swapText(plan);
-  if (!lines.some((l) => /slot 1/.test(l))) lines.push('Load: ' + plan.groups[0].colours.map((c, i) => `slot ${i + 1} ${c} (${colourName(c)})`).join(', ') + '.');
+  if (!lines.some((l) => /slot 1/.test(l))) lines.push('Load: ' + plan.groups[0].colours.map((c, i) => `slot ${i + 1} ${c} (${colourNames(plan.groups.flatMap((g) => g.colours)).get(c.toLowerCase())})`).join(', ') + '.');
   if (plan.thickness > 0.8 + 1e-9 && !lines.some((l) => /thick/.test(l))) lines.push(`The card will be ${plan.thickness} mm thick, with a small step where the extra colours sit.`);
   return lines;
 }
@@ -108,8 +108,12 @@ async function buildCard(kind, card, opts) {
   const { nozzle, colours, count } = opts, { image } = card;
   let items, rgbs, plan, warn = '';
   if (kind === 'flat') {
-    const palette = count === 'auto' ? undefined : count === '1' ? [meanColour(image)] : choosePalette(image, { exact: +count }).palette;
-    let r = flatCard(image, { palette, nozzle, thin: palette ? true : undefined });
+    let r, palette;
+    if (count === 'auto' || count === '1') { palette = count === '1' ? [meanColour(image)] : undefined; r = flatCard(image, { palette, nozzle, thin: palette ? true : undefined }); }
+    else {
+      const e = exactCard(image, +count, { nozzle }); r = e.card; palette = r.palette;
+      if (e.got < e.asked) warn += ` Asked for ${e.asked} colours, this card only gave ${e.got} that are big enough to print.`;
+    }
     // the pickers hold the colour of each spool, in print order; new ones are filled with the colours the card needs
     const orig = r.order.map((i) => r.palette[i]), key = `${card.match.id}|${count}`;
     if (!(flatPick && flatPick.key === key && flatPick.orig.join() === orig.join())) { flatPick = { key, orig }; showPickers(orig); }
@@ -141,8 +145,7 @@ async function buildCard(kind, card, opts) {
     await paint();
     const r = layeredCard(image, layers, { palette: colours, nozzle });
     rgbs = colours.map((c) => c.slice(1));
-    for (const pc of r.pieces) if (pc.stats.neck < 2 * nozzle - 1e-9) warn += ` Warning: the ${pc.name} piece holds on by a strip about ${pc.stats.neck.toFixed(2)} mm wide (under two nozzle widths, ${(2 * nozzle).toFixed(1)} mm): it may break off.`;
-    for (const pc of r.pieces) if (pc.stats.settled === false) warn += ` Warning: the ${pc.name} piece was still changing when the clean-up stopped; check its small parts and thin strips in the slicer preview.`;
+    warn += layerWarnings(r.pieces, nozzle);
     items = r.pieces.flatMap((pc, k) => pc.parts.map((p, i) => ({
       key: `layered${k}-${i}`, group: pc.name, label: `${pc.name} ${p.label}`, mesh: p.mesh, filament: p.index + 1, rgb: p.rgb,
       cx: CENTRE + (k - (r.pieces.length - 1) / 2) * (pc.size.w + PIECE_GAP), cy: CENTRE,   // side by side, in stacking order
