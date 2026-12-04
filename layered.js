@@ -29,25 +29,74 @@ export function minWidth(mask, nx, ny) {
   return m;
 }
 
-// Narrowest strip (mm: twice the distance from a cell centre to the nearest hole centre, less one cell; capped at cap) that any wide part (>= cap) hangs on to reach the rim ring.
-// The square opening above misses diagonal staircases (0.57 mm on the 0.4 nozzle, measured in a sliced file), so this measures by distance.
+// TRUE width, any direction. discFit: a disc of radius R (mm) "fits" at a lattice point (quarter-cell steps, so a cell edge or corner is as good a centre as a cell centre)
+// if every cell square overlapping the open disc is solid. fit[] = the lattice points where it fits (the possible disc centres); cov[] = cells whose centre lies in a fitting disc.
+// A connection is >= 2R wide where the fitting centres form ONE connected set (4-neighbour on the lattice): two thick parts joined only by a pinch, an offset
+// block or a diagonal step leave separate groups of centres, so that pinch is a neck narrower than 2R. Adjacent centres are a quarter cell apart, so a joint made of them is >= 1.98 R wide.
+const SUB = 4;
+function discFit(solid, nx, ny, cw, ch, R) {
+  const K = Math.ceil(R / Math.min(cw, ch)) + 1, eps = 1e-9, LX = SUB * nx + 1, LY = SUB * ny + 1, tpl = [];
+  for (let py = 0; py < SUB; py++) for (let px = 0; px < SUB; px++) { const hx = px / SUB, hy = py / SUB, touch = [], cover = [];
+    for (let dy = -K; dy <= K; dy++) for (let dx = -K; dx <= K; dx++) {
+      if (Math.hypot(Math.max(dx - hx, 0, hx - dx - 1) * cw, Math.max(dy - hy, 0, hy - dy - 1) * ch) < R - eps) touch.push(dx, dy);
+      if (Math.hypot((dx + .5 - hx) * cw, (dy + .5 - hy) * ch) <= R + eps) cover.push(dx, dy); }
+    tpl.push({ touch, cover }); }
+  const fit = new Uint8Array(LX * LY), cov = new Uint8Array(nx * ny);
+  for (let j = 0; j < LY; j++) for (let i = 0; i < LX; i++) { const t = tpl[(i % SUB) + SUB * (j % SUB)], x = (i / SUB) | 0, y = (j / SUB) | 0; let ok = true;
+    for (let q = 0; q < t.touch.length; q += 2) { const X = x + t.touch[q], Y = y + t.touch[q + 1]; if (X < 0 || Y < 0 || X >= nx || Y >= ny || !solid[Y * nx + X]) { ok = false; break; } }
+    if (!ok) continue; fit[j * LX + i] = 1;
+    for (let q = 0; q < t.cover.length; q += 2) { const X = x + t.cover[q], Y = y + t.cover[q + 1]; if (X >= 0 && Y >= 0 && X < nx && Y < ny) cov[Y * nx + X] = 1; } }
+  return { fit, cov, tpl, LX, LY };
+}
+// 4-connected groups of fitting centres: label per lattice point (-1 = none), and the group count.
+function fitGroups(fit, LX, LY) {
+  const lab = new Int32Array(LX * LY).fill(-1), st = []; let n = 0;
+  for (let s = 0; s < LX * LY; s++) { if (!fit[s] || lab[s] >= 0) continue; lab[s] = n; st.push(s);
+    while (st.length) { const p = st.pop(), i = p % LX; for (const q of [i ? p - 1 : -1, i < LX - 1 ? p + 1 : -1, p - LX, p + LX]) if (q >= 0 && q < LX * LY && fit[q] && lab[q] < 0) { lab[q] = n; st.push(q); } } n++; }
+  return { lab, n };
+}
+// Narrowest connection in mm, capped at cap: twice the largest R at which the fitting centres are still one group (dead-end bumps are counted apart, as stats.thin).
+// 0 if the solid is not one body. One measure for the clean-up and for the page warning.
 function neckMM(solid, ring, nx, ny, cw, ch, cap) {
-  const c = Math.min(cw, ch), K = Math.ceil(cap / c) + 1, d = new Float32Array(nx * ny), par = new Int32Array(nx * ny).fill(-1), body = new Int32Array(nx * ny);
-  for (let p = 0; p < nx * ny; p++) if (solid[p]) { const x = p % nx, y = (p / nx) | 0; let r = (cap + c) / 2;
-    for (let dy = -K; dy <= K; dy++) for (let dx = -K; dx <= K; dx++) { const X = x + dx, Y = y + dy; if (X >= 0 && Y >= 0 && X < nx && Y < ny && !solid[Y * nx + X]) r = Math.min(r, Math.hypot(dx * cw, dy * ch)); }
-    d[p] = ring[p] ? Infinity : r; body[p] = r >= (cap + c) / 2 - 1e-9 && !ring[p] ? 1 : 0; }
-  const f = (a) => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; }, R = -2;   // body[root] = wide cells not yet joined to the ring; R marks the ring's root
-  let neck = cap;
-  for (const p of [...d.keys()].filter((p) => solid[p]).sort((a, b) => d[b] - d[a])) { par[p] = p; if (ring[p]) body[p] = R;
-    for (const q of [p % nx ? p - 1 : -1, (p + 1) % nx ? p + 1 : -1, p - nx, p + nx]) { if (q < 0 || q >= nx * ny || par[q] < 0) continue; const a = f(p), b = f(q); if (a === b) continue;
-      if ((body[a] === R) !== (body[b] === R) && Math.max(body[a], body[b]) > 0) neck = Math.min(neck, 2 * d[p] - c);
-      par[b] = a; body[a] = body[a] === R || body[b] === R ? R : body[a] + body[b]; } }
-  return neck;
+  if (islands(solid, nx, ny).filter((s) => s.c === 1).length > 1) return 0;
+  const ok = (R) => { const f = discFit(solid, nx, ny, cw, ch, R); return fitGroups(f.fit, f.LX, f.LY).n === 1; };
+  if (ok(cap / 2)) return cap;
+  let lo = 0, hi = cap / 2; for (let it = 0; it < 9; it++) { const m = (lo + hi) / 2; if (ok(m)) lo = m; else hi = m; }
+  return 2 * lo;
+}
+// Widen: join every group of fitting centres (except the one in the rim ring) to another group by the cheapest path of disc centres (cost = hole cells the discs along it must fill), then fill those cells.
+// Cheapest-path widening changes few cells; it is used for thick parts hanging on a pinch, and for islands. Returns the filled cells (L index list); fills hole cells with v.
+function widen(L, solid, f, nx, ny, cw, ch, rc, v, kept) {
+  const { fit, tpl, LX, LY } = f, { lab, n } = fitGroups(fit, LX, LY);
+  if (n <= 1) return 0;
+  let main = -1; for (let j = 0; j < LY && main < 0; j++) { const p = j * LX + Math.round(SUB * rc / 2); if (fit[p]) main = lab[p]; }
+  if (main < 0) { const cnt = new Array(n).fill(0); for (let p = 0; p < LX * LY; p++) if (lab[p] >= 0) cnt[lab[p]]++; main = cnt.indexOf(Math.max(...cnt)); }
+  const cost = (p) => { const t = tpl[(p % LX % SUB) + SUB * (((p / LX) | 0) % SUB)], x = ((p % LX) / SUB) | 0, y = (((p / LX) | 0) / SUB) | 0; let c = 0;
+    for (let q = 0; q < t.touch.length; q += 2) { const X = x + t.touch[q], Y = y + t.touch[q + 1]; if (X < 0 || Y < 0 || X >= nx || Y >= ny) return -1; if (!solid[Y * nx + X]) c++; } return c; };
+  const first = new Int32Array(n).fill(-1); for (let p = 0; p < LX * LY; p++) if (lab[p] >= 0 && first[lab[p]] < 0) first[lab[p]] = p;
+  const dist = new Float64Array(LX * LY).fill(Infinity), prev = new Int32Array(LX * LY), seen = new Int32Array(LX * LY).fill(-1);
+  let filled = 0;
+  for (let g = 0; g < n; g++) { if (g === main) continue;
+    const touched = [], heap = [], push = (d, p) => { heap.push([d, p]); let i = heap.length - 1; while (i) { const q = (i - 1) >> 1; if (heap[q][0] <= heap[i][0]) break; [heap[q], heap[i]] = [heap[i], heap[q]]; i = q; } },
+      pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let i = 0; for (;;) { let m = i; const a = 2 * i + 1, b = a + 1; if (a < heap.length && heap[a][0] < heap[m][0]) m = a; if (b < heap.length && heap[b][0] < heap[m][0]) m = b; if (m === i) break; [heap[m], heap[i]] = [heap[i], heap[m]]; i = m; } } return top; };
+    const stack = [first[g]], mark = new Set([first[g]]);   // all nodes of group g start at cost 0
+    while (stack.length) { const p = stack.pop(); dist[p] = 0; prev[p] = -1; seen[p] = g; touched.push(p); push(0, p); const i = p % LX; for (const q of [i ? p - 1 : -1, i < LX - 1 ? p + 1 : -1, p - LX, p + LX]) if (q >= 0 && q < LX * LY && lab[q] === g && !mark.has(q)) { mark.add(q); stack.push(q); } }
+    let hit = -1;
+    while (heap.length) { const [d, p] = pop(); if (d > dist[p]) continue; if (lab[p] >= 0 && lab[p] !== g) { hit = p; break; } const i = p % LX;
+      for (const q of [i ? p - 1 : -1, i < LX - 1 ? p + 1 : -1, p - LX, p + LX]) { if (q < 0 || q >= LX * LY) continue; const c = fit[q] ? 0 : cost(q); if (c < 0) continue; const nd = d + c; if (seen[q] !== g || nd < dist[q]) { seen[q] = g; dist[q] = nd; prev[q] = p; touched.push(q); push(nd, q); } } }
+    for (let p = hit; p >= 0; p = prev[p]) { const t = tpl[(p % LX % SUB) + SUB * (((p / LX) | 0) % SUB)], x = ((p % LX) / SUB) | 0, y = (((p / LX) | 0) / SUB) | 0;
+      for (let q = 0; q < t.touch.length; q += 2) { const i = (y + t.touch[q + 1]) * nx + x + t.touch[q]; if (L[i] < 0) { L[i] = v; kept[i] = 1; filled++; } } }
+  }
+  return filled;
 }
 
+// Fill an mc x mc block of holes, starting at cell (x, y) and growing sideways by dir (+1 right, -1 left) and up: a one-cell fill would leave a one-cell neck.
+function wideFill(L, nx, ny, x, y, dir, mc, v) {
+  for (let yy = y; yy > y - mc; yy--) for (let k = 0; k < mc; k++) { const xx = x + dir * k; if (xx >= 0 && yy >= 0 && xx < nx && L[yy * nx + xx] < 0) L[yy * nx + xx] = v; }
+}
 // Remove diagonal-only contacts (an edge would be shared by 4 faces and the solid would not be closed).
 // Two keys: solid-vs-hole at the base level, and colour at the picture level. Ring cells are never changed.
-function fixCorners(L, nx, ny, ring) {
+function fixCorners(L, nx, ny, ring, mc) {
   let total = 0;
   for (let pass = 0; pass < 40; pass++) {
     let c = 0;
@@ -55,7 +104,7 @@ function fixCorners(L, nx, ny, ring) {
       const i = y * nx + x, a = L[i], b = L[i + 1], d = L[i + nx + 1], e = L[i + nx];
       const sa = a >= 0, sb = b >= 0, sd = d >= 0, se = e >= 0;
       if (sa === sd && sb === se && sa !== sb) { // solid diagonal over a hole diagonal: fill one hole
-        if (sa) L[i + 1] = a; else L[i] = b;
+        wideFill(L, nx, ny, sa ? x + 1 : x, y, sa ? 1 : -1, mc, sa ? a : b);
         c++; continue;
       }
       if (a >= 0 && a === d && b !== a && e !== a) { if (!ring[i + 1]) L[i + 1] = a; else L[i + nx] = a; c++; }
@@ -64,39 +113,6 @@ function fixCorners(L, nx, ny, ring) {
     total += c; if (!c) break;
   }
   return total;
-}
-
-// Join every solid island that does not touch the rim to the rest with a bridge mc cells wide (shortest path through holes).
-function bridge(L, nx, ny, mc, fill) {
-  const S = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0));
-  const comps = islands(S, nx, ny).filter((s) => s.c === 1);
-  if (comps.length <= 1) return 0;
-  const id = new Int32Array(nx * ny).fill(-1); comps.forEach((s, k) => s.cells.forEach((p) => { id[p] = k; }));
-  const main = id[0]; let n = 0;
-  for (let k = 0; k < comps.length; k++) {
-    if (k === main) continue;
-    const prev = new Int32Array(nx * ny).fill(-2), q = [];
-    for (const p of comps[k].cells) { prev[p] = -1; q.push(p); }
-    let hit = -1, hitFrom = -1;
-    for (let h = 0; h < q.length && hit < 0; h++) {
-      const p = q[h], x = p % nx, y = (p / nx) | 0;
-      for (const r of [x > 0 ? p - 1 : -1, x < nx - 1 ? p + 1 : -1, y > 0 ? p - nx : -1, y < ny - 1 ? p + nx : -1]) {
-        if (r < 0 || prev[r] !== -2) continue;
-        if (L[r] >= 0 && id[r] !== k) { hit = r; hitFrom = p; break; } // reached another island (or the main body)
-        if (L[r] < 0) { prev[r] = p; q.push(r); }
-      }
-    }
-    if (hit < 0) continue;
-    for (let p = hitFrom; p >= 0 && prev[p] !== -1 && prev[p] !== -2; p = prev[p]) { // path cells (holes) from the hit back to the island
-      const x = p % nx, y = (p / nx) | 0;
-      // square centred on the path (a square anchored at its corner left 1-cell contacts where the path met a body to its left or above: 0.4 mm neck measured in the sliced file)
-      const h = Math.ceil(mc / 2);
-      for (let yy = Math.max(0, y - h); yy <= Math.min(ny - 1, y + h); yy++) for (let xx = Math.max(0, x - h); xx <= Math.min(nx - 1, x + h); xx++) if (L[yy * nx + xx] < 0) L[yy * nx + xx] = fill;
-    }
-    // a bridge may join islands to each other; the outer loop in layeredCard repeats until one body is left
-    n++;
-  }
-  return n;
 }
 
 export function layeredCard(image, layers, opts = {}) {
@@ -138,23 +154,38 @@ export function layeredCard(image, layers, opts = {}) {
   for (let k = 0; k < N; k++) {
     const L = new Int8Array(nx * ny);
     for (let i = 0; i < nx * ny; i++) L[i] = ring[i] ? b : map[i] > k ? b : map[i] === k ? grid[i] : -1;
-    let settled = false, bridges = 0;
-    const kept = new Uint8Array(nx * ny);   // cells the slit filling, corner fixing and bridges added: never cut again, so the two rules cannot undo each other forever
-    for (let it = 0; it < 12 && !settled; it++) {
-      let ch0 = 0;
-      const hole = Uint8Array.from(L, (v) => (v < 0 ? 1 : 0)), op = open(hole, nx, ny, mc);   // pin-holes and slits narrower than mc are filled
-      for (let i = 0; i < nx * ny; i++) if (hole[i] && !op[i]) { L[i] = b; kept[i] = 1; ch0++; }
-      // solid strips narrower than mc are cut (a 1-cell, 0.4 mm neck held the character in the sliced file); bridge() below rejoins what they held
-      const sol = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0)), so = open(sol, nx, ny, mc);
-      for (let i = 0; i < nx * ny; i++) if (sol[i] && !so[i] && !ring[i] && !kept[i]) { L[i] = -1; ch0++; }
-      const before = Int8Array.from(L);
-      ch0 += fixCorners(L, nx, ny, ring);
-      const nb = bridge(L, nx, ny, mc, b); bridges += nb; ch0 += nb;
-      for (let i = 0; i < nx * ny; i++) if (before[i] < 0 && L[i] >= 0) kept[i] = 1;   // corner fills and bridges are never cut either
+    let settled = false, bridges = 0, passes = 0;
+    // Rules that could undo each other are ordered so they cannot: a cell goes solid -> cut -> refilled (then kept: never cut again), never back, so the loop ends.
+    // Per pass: (1) cut-outs too narrow for a disc of two nozzle widths are filled, (2) solid cells in no solid disc (thin tails) are cut, (3) diagonal-only contacts are filled wide,
+    // (4) every group of disc centres except the rim's is joined to another by the cheapest path and the discs along it filled (widens a thin neck, re-attaches an island at full width).
+    // Thin tails are removed (fewer cells than widening them); parts that are thick but hang on a pinch are widened (removing them would lose the picture).
+    const kept = new Uint8Array(nx * ny), LIMIT = 40;
+    for (let it = 0; it < LIMIT && !settled; it++) {
+      passes++; let ch0 = 0;
+      const hole = Uint8Array.from(L, (v) => (v < 0 ? 1 : 0)), hf = discFit(hole, nx, ny, cw, ch, nozzle);
+      for (let i = 0; i < nx * ny; i++) if (hole[i] && !hf.cov[i]) { L[i] = b; kept[i] = 1; ch0++; }
+      const sol = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0)), sf = discFit(sol, nx, ny, cw, ch, nozzle);
+      for (let i = 0; i < nx * ny; i++) if (sol[i] && !sf.cov[i] && !ring[i] && !kept[i]) { L[i] = -1; ch0++; }
+      const before = Int8Array.from(L); ch0 += fixCorners(L, nx, ny, ring, mc);
+      for (let i = 0; i < nx * ny; i++) if (before[i] < 0 && L[i] >= 0) kept[i] = 1;
+      const sol2 = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0)), w = widen(L, sol2, discFit(sol2, nx, ny, cw, ch, nozzle), nx, ny, cw, ch, rc, b, kept);
+      if (w) bridges++; ch0 += w;
       settled = ch0 === 0;
     }
+    // last: dead-end spikes the kept fills left (solid cells in no solid disc) are trimmed one cluster at a time, if that keeps one body, one group of disc centres and no narrow cut-out
+    if (settled) {
+      const sol = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0)), sf = discFit(sol, nx, ny, cw, ch, nozzle), seen = new Uint8Array(nx * ny), clusters = [];
+      for (let i = 0; i < nx * ny; i++) { if (!sol[i] || sf.cov[i] || ring[i] || seen[i]) continue; const cl = [i], st = [i]; seen[i] = 1;
+        while (st.length) { const p = st.pop(), x = p % nx; for (const q of [x ? p - 1 : -1, x < nx - 1 ? p + 1 : -1, p - nx, p + nx]) if (q >= 0 && q < nx * ny && sol[q] && !sf.cov[q] && !ring[q] && !seen[q]) { seen[q] = 1; st.push(q); cl.push(q); } }
+        clusters.push(cl); }
+      for (const cl of clusters.slice(0, 80)) {
+        const T2 = Int8Array.from(L); for (const i of cl) T2[i] = -1;
+        const s2 = Uint8Array.from(T2, (v) => (v >= 0 ? 1 : 0)), f2 = discFit(s2, nx, ny, cw, ch, nozzle), h2 = Uint8Array.from(T2, (v) => (v < 0 ? 1 : 0)), hf2 = discFit(h2, nx, ny, cw, ch, nozzle);
+        if (fitGroups(f2.fit, f2.LX, f2.LY).n === 1 && islands(s2, nx, ny).filter((q) => q.c === 1).length === 1 && !h2.some((v, i) => v && !hf2.cov[i])) L.set(T2);
+      }
+    }
     const solid = Uint8Array.from(L, (v) => (v >= 0 ? 1 : 0));
-    const neck = neckMM(solid, ring, nx, ny, cw, ch, 2 * nozzle);
+    const neck = neckMM(solid, ring, nx, ny, cw, ch, 2 * nozzle), tf = discFit(solid, nx, ny, cw, ch, nozzle); let thin = 0; for (let i = 0; i < nx * ny; i++) if (solid[i] && !ring[i] && !tf.cov[i]) thin++;
     const rim = k < N - 1;   // the front piece needs no raised rim
     const parts = [];
     for (let ci = 0; ci < palette.length; ci++) {
@@ -163,7 +194,7 @@ export function layeredCard(image, layers, opts = {}) {
       const occ = [ci === b ? solid : new Uint8Array(nx * ny), mine, ci === b && rim ? ring : new Uint8Array(nx * ny)];
       parts.push({ label: `${layers.names[k]} colour ${ci + 1} ${palette[ci]}${ci === b ? ' (backing)' : ''}`, rgb: palette[ci].slice(1), index: ci, mesh: voxelMesh(occ, nx, ny, Z, cw, ch, W, H) });
     }
-    pieces.push({ name: layers.names[k], order: k, parts, size: { w: W, h: H, t: rim ? T + GAP : T }, stats: { nx, ny, solid, settled, bridges, minCut: mc, neck } });
+    pieces.push({ name: layers.names[k], order: k, parts, size: { w: W, h: H, t: rim ? T + GAP : T }, stats: { nx, ny, solid, settled, passes, thin, bridges, minCut: mc, neck } });
   }
   return { pieces, stack: { gap: GAP, total: N * T + (N - 1) * GAP }, stats: { specks, minCutCells: mc, rimCells: rc, cell, T, PIC, RIM_MM } };
 }

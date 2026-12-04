@@ -45,7 +45,96 @@ const structure = (r, label) => {
 };
 structure(res1, 'synthetic');
 
-// ---- (3) real card
+// ---- (2b) known answers for the strip rule: no connection or strip of a piece may be narrower than two nozzle widths in TRUE width (any direction).
+// The measure below is NOT layered.js's: exact Euclidean distance on a 0.1-nozzle raster, then the widest-path bottleneck between thick bodies ("neck": two bodies each at least 0.05 mm thicker than the joint
+// between them) and, apart, whether every cell lies in a disc ("cover"). It is checked on hand masks with known widths first.
+function edt(mask, W, H) { // exact squared Euclidean distance (Felzenszwalb) to the nearest pixel where mask == 1
+  const INF = 1e20, f = new Float64Array(Math.max(W, H)), d = new Float64Array(Math.max(W, H)), v = new Int32Array(Math.max(W, H)), z = new Float64Array(Math.max(W, H) + 1), out = new Float64Array(W * H);
+  const pass = (n) => { let k = 0; v[0] = 0; z[0] = -INF; z[1] = INF;
+    for (let qq = 1; qq < n; qq++) { let s; while (true) { s = ((f[qq] + qq * qq) - (f[v[k]] + v[k] * v[k])) / (2 * qq - 2 * v[k]); if (s <= z[k]) { k--; if (k < 0) { k = 0; break; } } else break; } k++; v[k] = qq; z[k] = s; z[k + 1] = INF; }
+    k = 0; for (let qq = 0; qq < n; qq++) { while (z[k + 1] < qq) k++; d[qq] = (qq - v[k]) ** 2 + f[v[k]]; } };
+  for (let i = 0; i < W; i++) { for (let j = 0; j < H; j++) f[j] = mask[j * W + i] ? 0 : INF; pass(H); for (let j = 0; j < H; j++) out[j * W + i] = d[j]; }
+  for (let j = 0; j < H; j++) { for (let i = 0; i < W; i++) f[i] = out[j * W + i]; pass(W); for (let i = 0; i < W; i++) out[j * W + i] = d[i]; }
+  return out;
+}
+function measureGrid(solid, ring, nx, ny, cw, ch, q, cap) { // -> { neck (mm, cap if none), cover (mm), necks: [[width, x, y]] }
+  const W = Math.round(nx * cw / q), H = Math.round(ny * ch / q), R = new Uint8Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) R[j * W + i] = solid[Math.min(ny - 1, Math.floor((j + .5) * q / ch)) * nx + Math.min(nx - 1, Math.floor((i + .5) * q / cw))];
+  const ev = []; for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) { const c = y * nx + x; if (solid[c] && !ring[c]) ev.push(Math.min(H - 1, Math.floor((y + .5) * ch / q)) * W + Math.min(W - 1, Math.floor((x + .5) * cw / q))); }
+  const hole = new Uint8Array(W * H), dt = new Float32Array(W * H); for (let p = 0; p < W * H; p++) hole[p] = R[p] ? 0 : 1;
+  const d2 = edt(hole, W, H); for (let p = 0; p < W * H; p++) { const i = p % W, j = (p / W) | 0; dt[p] = R[p] ? Math.min(Math.sqrt(d2[p]), Math.min(i + 1, j + 1, W - i, H - j)) * q : 0; }
+  const unc = (r) => { const core = new Uint8Array(W * H); for (let p = 0; p < W * H; p++) core[p] = dt[p] >= r - 1e-9 ? 1 : 0; const e = edt(core, W, H); let bad = 0; for (const p of ev) if (Math.sqrt(e[p]) * q > r + 1e-9) bad++; return bad; };
+  let cover = cap; if (unc(cap / 2)) { let lo = 0, hi = cap / 2; while (hi - lo > 0.0025) { const m = (lo + hi) / 2; if (unc(m)) lo = m; else hi = m; } cover = 2 * lo; }
+  const idx = []; for (let p = 0; p < W * H; p++) if (dt[p] > 0) idx.push(p); idx.sort((a, b) => dt[b] - dt[a]);
+  const par = new Int32Array(W * H).fill(-1), peak = new Float32Array(W * H), f = (a) => { while (par[a] !== a) a = par[a] = par[par[a]]; return a; }, necks = [];
+  for (const p of idx) { par[p] = p; peak[p] = dt[p]; const i = p % W;
+    for (const n of [i > 0 ? p - 1 : -1, i < W - 1 ? p + 1 : -1, p - W, p + W]) { if (n < 0 || n >= W * H || par[n] < 0) continue; const a = f(p), b = f(n); if (a === b) continue;
+      if (Math.min(peak[a], peak[b]) >= dt[p] + 0.05 && 2 * dt[p] < cap - q / 2) necks.push([2 * dt[p], (p % W) * q, ((p / W) | 0) * q]);
+      par[b] = a; peak[a] = Math.max(peak[a], peak[b]); } }
+  return { neck: necks.length ? Math.min(...necks.map((n) => n[0])) : cap, cover, necks };
+}
+const bodies = (solid, nx, ny) => { const seen = new Uint8Array(nx * ny); let n = 0; for (let s = 0; s < nx * ny; s++) { if (!solid[s] || seen[s]) continue; n++; const st = [s]; seen[s] = 1; while (st.length) { const p = st.pop(), x = p % nx; for (const q of [x ? p - 1 : -1, x < nx - 1 ? p + 1 : -1, p - nx, p + nx]) if (q >= 0 && q < nx * ny && solid[q] && !seen[q]) { seen[q] = 1; st.push(q); } } } return n; };
+{ // the measure on hand masks: two 20 x 20 blocks joined by 1, 2, 3 cell straight strips and 2 / 3 per row diagonal bands (0.4 mm cells): expected neck 0.40, 0.80, 1.00 (cap), 0.40, 0.566 mm
+  const nx = 80, ny = 60, none = new Uint8Array(nx * ny), blocks = (m, diag) => { for (let y = 20; y < 40; y++) for (let x = 0; x < 20; x++) { if (diag) { m[(y - 15) * nx + x + 5] = 1; m[(y + 15) * nx + x + 55] = 1; } else { m[y * nx + x] = 1; m[y * nx + x + 60] = 1; } } };
+  for (const [name, w, mk, diag] of [
+    ['straight 1 cell', 0.4, (m) => { for (let x = 20; x < 60; x++) m[30 * nx + x] = 1; }],
+    ['straight 2 cells', 0.8, (m) => { for (let x = 20; x < 60; x++) { m[30 * nx + x] = 1; m[31 * nx + x] = 1; } }],
+    ['straight 3 cells', 1.2, (m) => { for (let x = 20; x < 60; x++) for (let y = 29; y < 32; y++) m[y * nx + x] = 1; }],
+    ['diagonal 2 per row', 0.4, (m) => { for (let t = 10; t < 50; t++) for (let k = 0; k < 2; k++) m[t * nx + t + 10 + k] = 1; }, 1],
+    ['diagonal 3 per row', 0.566, (m) => { for (let t = 10; t < 50; t++) for (let k = 0; k < 3; k++) m[t * nx + t + 10 + k] = 1; }, 1]]) {
+    const m = new Uint8Array(nx * ny); blocks(m, diag); mk(m); const r = measureGrid(m, none, nx, ny, 0.4, 0.4, 0.04, 1.0);
+    check(Math.abs(r.neck - Math.min(w, 1.0)) <= 0.05, `neck measure on a hand mask (${name}): ${r.neck.toFixed(3)} mm, expected ${Math.min(w, 1.0)}`); }
+}
+// Island (character, layer 1) joined to the frame through (a) a straight 2 cell strip, (b) a diagonal step 2 cells per row, (c) a diagonal-only touch (corner contact),
+// (d) a diagonal band 3 cells per row (true width 1.41 cells = 0.566 mm at 0.4: a disc of 2 cells fits every cell of it, but the discs only touch at corners).
+const stripCase = (kind, nozzle) => {
+  const nx = Math.floor(63 / nozzle + 1e-9), ny = Math.floor(88 / nozzle + 1e-9), image = { width: nx, height: ny, data: new Uint8ClampedArray(nx * ny * 4).fill(255) };
+  const layer = new Uint8Array(nx * ny).fill(2), set = (x, y, v) => { layer[y * nx + x] = v; };
+  for (let y = 30; y < ny - 40; y++) for (let x = 20; x < nx - 20; x++) set(x, y, 0);                 // window
+  for (let y = 80; y < 110; y++) for (let x = 60; x < 90; x++) set(x, y, 1);                           // character 30 x 30 cells
+  if (kind === 'a') for (let y = 94; y < 96; y++) for (let x = 20; x < 60; x++) set(x, y, 1);          // straight strip, 2 cells wide
+  if (kind === 'b' || kind === 'd') for (let t = 0; t < 39; t++) for (let k = 0; k < (kind === 'b' ? 2 : 3); k++) set(58 - t + k - (kind === 'b' ? 0 : 1), 80 - t, 1);   // diagonal band, 2 or 3 cells per row
+  if (kind === 'c') for (let y = 110; y < 140; y++) for (let x = 20; x < 60; x++) set(x, y, 2);       // frame peninsula touching the character at one corner only
+  return { image, layers: { layer, count: 3, names: NAMES }, nx, ny };
+};
+const ringOf = (res, nx, ny) => { const rc = res.stats.rimCells, ring = new Uint8Array(nx * ny); for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) if (x < rc || y < rc || x >= nx - rc || y >= ny - rc) ring[y * nx + x] = 1; return ring; };
+// a piece's cells as a layer map for a second run (1 pixel = 1 cell): the clean-up applied to its own output must change nothing
+const again = (image, res, k, nozzle) => { const p = res.pieces[k], nx = p.stats.nx, layer = new Uint8Array(nx * p.stats.ny); p.stats.solid.forEach((v, i) => { layer[i] = v ? k : 0; });
+  const r2 = layeredCard({ width: nx, height: p.stats.ny, data: new Uint8ClampedArray(nx * p.stats.ny * 4).fill(255) }, { layer, count: 3, names: NAMES }, { palette: PAL.slice(0, 3), nozzle }); return r2.pieces[k].stats.solid.reduce((n, v, i) => n + (v !== p.stats.solid[i] ? 1 : 0), 0); };
+const judge = (label, nozzle, res, nx, ny, k, image) => {
+  const p = res.pieces[k], mm = (res.stats.cell[0] + res.stats.cell[1]) / 2, m = measureGrid(p.stats.solid, ringOf(res, nx, ny), nx, ny, res.stats.cell[0], res.stats.cell[1], nozzle / 10, 2 * nozzle), nb = bodies(p.stats.solid, nx, ny);
+  console.log(`  ${label}: narrowest neck ${m.neck.toFixed(2)} mm (${m.necks.length} under), thinnest cover ${m.cover.toFixed(2)} mm, page reports ${p.stats.neck.toFixed(2)} mm, ${nb} body, settled ${p.stats.settled} after ${p.stats.passes} passes, ${p.stats.thin} thin cells`);
+  check(m.neck >= 2 * nozzle - nozzle / 20 && !m.necks.length, `${label}: no connection narrower than 2 nozzle widths (${(2 * nozzle).toFixed(2)} mm); true neck ${m.neck.toFixed(2)} mm`);
+  check(nb === 1 && p.stats.settled, `${label}: one body, clean-up ended (${p.stats.passes} passes)`);
+  check(Math.abs(p.stats.neck - m.neck) < 0.03, `${label}: the width the page reports (${p.stats.neck.toFixed(2)} mm) equals the true neck (${m.neck.toFixed(2)} mm)`);
+  if (image) { const ag = again(image, res, k, nozzle), lim = 0;
+    check(ag <= lim, `${label}: a second clean-up of the result changes ${ag} cells (allowed ${lim})`); }
+  return m;
+};
+for (const nozzle of [0.4, 0.2]) for (const kind of ['a', 'b', 'c', 'd']) {
+  const c = stripCase(kind, nozzle), res = layeredCard(c.image, c.layers, { palette: PAL.slice(0, 3), nozzle });
+  judge(`strip ${kind} @ ${nozzle} nozzle`, nozzle, res, c.nx, c.ny, 1, c.image);
+}
+// Busy card: diagonal stripes at 30/45/60 degrees plus noise in the depth, 3 layers, through the whole clean-up (0.4 nozzle; the 0.2 run is 4 times the raster).
+{
+  let seed = 12345; const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32), W = 600, H = 825, G = 24, n = W / G + 2, gr = Array.from({ length: n * (H / G + 2) }, rnd);
+  const noise = (x, y) => { const gx = x / G, gy = y / G, i = Math.floor(gx), j = Math.floor(gy), fx = gx - i, fy = gy - j, g = (a, b) => gr[b * n + a]; return (g(i, j) * (1 - fx) + g(i + 1, j) * fx) * (1 - fy) + (g(i, j + 1) * (1 - fx) + g(i + 1, j + 1) * fx) * fy; };
+  const depthAt = (x, y) => Math.max(0, Math.min(1, 0.5 + 0.22 * Math.sin(2 * Math.PI * (x * 0.866 + y * 0.5) / 15) + 0.18 * Math.sin(2 * Math.PI * (x * 0.707 - y * 0.707) / 23) + 0.12 * Math.sin(2 * Math.PI * (x * 0.5 + y * 0.866) / 9) + 0.35 * (noise(x, y) - 0.5)));
+  const data = new Uint8ClampedArray(W * H * 4), dep = new Float32Array(W * H), cols = [[26, 26, 26], [242, 238, 221], [224, 96, 42], [43, 111, 214]];
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { dep[y * W + x] = depthAt(x, y); data.set([...cols[Math.floor(rnd() * 1.2 + dep[y * W + x] * 3.2) % 4], 255], (y * W + x) * 4); }
+  const image = { width: W, height: H, data }, { depthLayers } = await import('../depth.js'), X0 = Math.round(0.11 * W), Y0 = Math.round(0.118 * H);   // the depth model is replaced by the known depth, cropped to the artwork window
+  const lay = await depthLayers(image, { layers: 3, depthFn: (rgba, w, h) => { const d = new Uint8Array(w * h); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d[y * w + x] = Math.round(255 * depthAt(X0 + x, Y0 + y)); return d; } }), layer = lay.layer;
+  const nozzle = 0.4, res = layeredCard(image, { layer, count: 3, names: NAMES }, { palette: ['#1a1a1a', '#f2eedd', '#e0602a', '#2b6fd6'], nozzle }), nx = res.pieces[0].stats.nx, ny = res.pieces[0].stats.ny;
+  res.pieces.forEach((p, k) => { const m = judge(`busy card @ 0.4 nozzle, ${p.name}`, nozzle, res, nx, ny, k, true); });
+  const raw = (k) => { let ch = 0, tot = 0; const lm = new Uint8Array(nx * ny); for (let cy = 0; cy < ny; cy++) for (let cx = 0; cx < nx; cx++) { const v = [0, 0, 0], y0 = Math.floor(cy * H / ny), y1 = Math.max(y0 + 1, Math.floor((cy + 1) * H / ny)), x0 = Math.floor(cx * W / nx), x1 = Math.max(x0 + 1, Math.floor((cx + 1) * W / nx)); for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) v[layer[y * W + x]]++; lm[cy * nx + cx] = v.indexOf(Math.max(...v)); }
+    const ring = ringOf(res, nx, ny); for (let i = 0; i < nx * ny; i++) { const s0 = ring[i] || lm[i] >= k ? 1 : 0; tot += s0; if (s0 !== res.pieces[k].stats.solid[i]) ch++; } return 100 * ch / tot; };
+  const pct = res.pieces.map((p, k) => raw(k)); console.log(`  busy card cells changed vs the raw layer map: ${pct.map((v) => v.toFixed(1) + ' %').join(' / ')}`);
+  check(pct.every((v) => v < 10), 'busy card: under 10 % of every piece changed by the clean-up');
+}
+
+// ---- (3) real card (its picture files are kept out of git: without them this part is NOT RUN)
+const FIX = ['test/fixtures/card.json', 'test/fixtures/card.rgba', 'test/route/layers_3.png'], missing = FIX.filter((f) => !fs.existsSync(path.join(ROOT, f)));
+if (missing.length) { console.log(`NOT RUN real card: missing ${missing.join(', ')} (kept out of git); the known-answer parts above did run`); console.log(fails ? `FAIL (${fails})` : 'PASS (known-answer parts only; real card NOT RUN)'); process.exit(fails ? 1 : 0); }
 const card = JSON.parse(fs.readFileSync(path.join(ROOT, 'test/fixtures/card.json'), 'utf8')), raw = fs.readFileSync(path.join(ROOT, 'test/fixtures/card.rgba'));
 const image = { width: card.width, height: card.height, data: new Uint8ClampedArray(raw.buffer, raw.byteOffset, raw.length) };
 const lp = decodePng(fs.readFileSync(path.join(ROOT, 'test/route/layers_3.png')));   // colour-coded layers: blue = 0, green = 1, red = 2
