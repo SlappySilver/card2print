@@ -7,6 +7,7 @@
 // shortcut: window box is the classic (1999-2003) layout; other eras need opts.window, or a detector.
 const LIB = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1';
 const MODEL = 'onnx-community/depth-anything-v2-small';
+const MODEL_REV = '4472b7362082ad9968fee890ca0f1e5aca36b93d';   // fixed Hugging Face commit of the model files, so a change to the model repository cannot change layered cards
 const NAMES = { 3: ['background', 'character', 'frame'], 4: ['background', 'middle', 'character', 'frame'], 5: ['background', 'far', 'middle', 'character', 'frame'] };
 let pipe;
 
@@ -41,7 +42,7 @@ async function modelDepth(rgba, w, h, opts) {
     let lib;
     try { lib = await import(/* @vite-ignore */ opts.lib ?? LIB); }
     catch (e) { throw new Error('depth model library could not be loaded (offline? pass opts.lib = a local copy of transformers.js): ' + e.message); }
-    pipe = await lib.pipeline('depth-estimation', MODEL, { dtype: 'q4f16', progress_callback: opts.progress });   // 19 MB; cached by the browser afterwards. opts.progress gets transformers.js events {status, file, loaded, total, progress}
+    pipe = await lib.pipeline('depth-estimation', MODEL, { revision: MODEL_REV, dtype: 'q4f16', progress_callback: opts.progress });   // 19 MB; cached by the browser afterwards. opts.progress gets transformers.js events {status, file, loaded, total, progress}
     pipe.RawImage = lib.RawImage;
   }
   const out = await pipe(new pipe.RawImage(rgba, w, h, 4));
