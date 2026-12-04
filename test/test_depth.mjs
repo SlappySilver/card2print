@@ -4,8 +4,9 @@ import http from 'node:http'; import fs from 'node:fs'; import path from 'node:p
 import { createRequire } from 'node:module';
 import { decodePng, encodePng } from './route/png.mjs';
 // playwright-core is not a dependency: PLAYWRIGHT_DIR names a folder whose node_modules has it (see README).
-const { chromium } = createRequire(process.env.PLAYWRIGHT_DIR ? process.env.PLAYWRIGHT_DIR + '/' : import.meta.url)('playwright-core');
 const ROOT = path.resolve(new URL('..', import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1'));
+if (!fs.existsSync(path.join(ROOT, 'test/fixtures/card.png'))) { console.log('NOT RUN depth on the real card: test/fixtures/card.png is missing (see README)'); console.log('1 part(s) NOT RUN; nothing else in this test runs without the picture'); process.exit(0); }
+const { chromium } = createRequire(process.env.PLAYWRIGHT_DIR ? process.env.PLAYWRIGHT_DIR + '/' : import.meta.url)('playwright-core');
 const card = decodePng(fs.readFileSync(path.join(ROOT, 'test/fixtures/card.png')));
 const { width: W, height: H } = card;
 const flip = (im) => { const o = new Uint8ClampedArray(im.data.length); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) o.set(im.data.subarray((y * W + x) * 4, (y * W + x) * 4 + 4), (y * W + (W - 1 - x)) * 4); return o; };
@@ -38,4 +39,4 @@ check(same / (W * H) >= 0.9, `flipped picture gives flipped layers: ${(same / (W
 const col = [[40, 40, 160], [60, 200, 90], [230, 60, 60], [250, 220, 40], [200, 80, 200]], out = new Uint8ClampedArray(W * H * 4);
 for (let i = 0; i < W * H; i++) { const c = col[L[i]], g = card.data[i * 4] * .3 + card.data[i * 4 + 1] * .6 + card.data[i * 4 + 2] * .1; out.set([c[0] * .6 + g * .4, c[1] * .6 + g * .4, c[2] * .6 + g * .4, 255], i * 4); }
 fs.writeFileSync(path.join(ROOT, 'test/route/layers_3.png'), encodePng({ width: W, height: H, data: out }));
-console.log(fails ? `FAIL (${fails})` : 'PASS'); await b.close(); srv.close(); process.exit(fails ? 1 : 0);
+console.log(fails ? `FAIL (${fails})` : 'PASS', '; 0 part(s) NOT RUN'); await b.close(); srv.close(); process.exit(fails ? 1 : 0);
