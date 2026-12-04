@@ -50,9 +50,19 @@ try {
   await pg.click('#matches button');
   await pg.waitForFunction(() => !document.getElementById('build').disabled, null, { timeout: 15000 });
   check(await pg.locator('#pic').isVisible() && /Charizard/.test(await pg.textContent('#status')), `page shows the chosen card: ${await pg.textContent('#status')}`);
-  check(await pg.locator('#colours input[type=color]').count() === 3, 'three colour pickers by default');
+  // colours choice: the flat card picks its own colours (Auto, or a fixed 2 to 12); relief has one filament colour; layered keeps the 1 to 4 loaded
+  const opt = () => pg.locator('#ncolours option').allTextContents(), pickers = () => pg.locator('#colours input[type=color]').count();
+  check((await opt()).join('|') === 'Auto (what the card needs)|1|2|3|4|5|6|7|8|9|10|11|12' && await pg.inputValue('#ncolours') === 'auto' && await pickers() === 0, 'flat: colours choice is Auto (default), then 1 to 12; pickers appear after a build, one per chosen colour (none yet)');
+  await pg.selectOption('#ncolours', '12');
+  check(await pg.inputValue('#ncolours') === '12', 'flat: 12 colours can be chosen (no limit of 4)');
+  await pg.selectOption('#kind', 'layered');
+  check((await opt()).join('|') === '1|2|3|4' && await pickers() === 3, `layered: 1 to 4 colours loaded, three pickers by default (${await pickers()})`);
   await pg.selectOption('#ncolours', '4');
-  check(await pg.locator('#colours input[type=color]').count() === 4, 'four colour pickers when four are loaded');
+  check(await pickers() === 4, 'layered: four colour pickers when four are loaded');
+  await pg.selectOption('#kind', 'relief');
+  check(await pickers() === 1 && await pg.locator('#ncwrap').isHidden(), 'relief: one colour picker, no colour count');
+  await pg.selectOption('#kind', 'flat');
+  check(await pg.inputValue('#ncolours') === 'auto', 'back to flat: Auto again');
 
   const api = (hosts['api.tcgdex.net'] || 0) + (hosts['assets.tcgdex.net'] || 0);
   check(api <= 12, `service requests this run: ${api} (api ${hosts['api.tcgdex.net'] || 0}, assets ${hosts['assets.tcgdex.net'] || 0})`);

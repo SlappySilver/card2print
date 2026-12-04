@@ -84,16 +84,18 @@ input[type=color]{width:44px;height:36px;padding:2px;border:1px solid var(--line
         <option value="layered">Layered 3D card</option>
       </select></label>
       <label class="grow">Nozzle<select id="nozzle"><option value="0.4">0.4 mm</option><option value="0.2">0.2 mm</option></select></label>
-      <label class="grow">Colours loaded<select id="ncolours"><option>1</option><option>2</option><option selected>3</option><option>4</option></select></label>
+      <label class="grow" id="ncwrap"><span id="nclabel">Colours</span><select id="ncolours"></select></label>
     </div>
     <div class="row" id="colours" aria-label="Filament colours"></div>
+    <div id="plan" class="status" role="status" hidden></div>
     <div class="row">
       <button class="primary" id="build" disabled>Build</button>
       <a class="secondary" id="dl" hidden>Download for Bambu Studio (.3mf)</a>
+      <a class="secondary" id="dlplan" hidden>Swap instructions (.txt)</a>
     </div>
   </section>
 
-  <footer><p>Card images come from TCGdex. Pokemon and its card art belong to their owners; for personal use.</p></footer>
+  <footer><p>Card images come from TCGdex. Pokemon and its card art belong to their owners; for personal use. This is an unofficial fan-made tool, not made by, affiliated with or endorsed by the companies that own Pokemon.</p></footer>
 </main>
 <section class="view" aria-label="Build plate">
   <div id="viewport"></div>
