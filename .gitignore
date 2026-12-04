@@ -1,0 +1,5 @@
+test/fixtures/
+node_modules/
+test/out/
+test/route/*.png
+test/route/*.json
