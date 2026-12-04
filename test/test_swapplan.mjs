@@ -1,4 +1,4 @@
-import { swapPlan, swapText, colourName } from '../swapplan.js';
+import { swapPlan, swapText, colourName, colourNames } from '../swapplan.js';
 let fail = 0;
 const ok = (c, m) => { if (!c) { fail++; console.log('FAIL', m); } };
 const eq = (a, b, m) => ok(JSON.stringify(a) === JSON.stringify(b), `${m}: got ${JSON.stringify(a)} want ${JSON.stringify(b)}`);
@@ -33,6 +33,16 @@ const names = { '#c86e95': ['pink'], '#a74c68': ['pink', 'dark pink', 'red'], '#
   '#ff0000': ['red'], '#00ff00': ['green'], '#0000ff': ['blue'], '#ffff00': ['yellow'], '#ffa500': ['orange'], '#808080': ['grey'], '#ffffff': ['white'], '#000000': ['black'],
   '#8b4513': ['brown'], '#008080': ['teal', 'dark teal'], '#800080': ['purple', 'dark purple'], '#d2b48c': ['tan'], '#87ceeb': ['light blue'], '#006400': ['dark green'], '#ff69b4': ['pink'], '#800000': ['dark red'], '#90ee90': ['light green'], '#c0c0c0': ['light grey'] };
 for (const [hex, ok_] of Object.entries(names)) ok(ok_.includes(colourName(hex)), `name of ${hex}: got ${colourName(hex)}, accepted ${ok_}`);
+// real-card colours the merge auditor found misleading, and colours of one plan sharing a name
+const real = { '#374751': ['dark grey-blue'], '#9b543f': ['brown'], '#a6886b': ['tan'], '#523645': ['dark purple-brown'], '#068ed7': ['blue'], '#24b2bd': ['teal'], '#2a2e2f': ['dark grey'], '#3e2c22': ['brown'], '#84a90c': ['green'], '#dbbda3': ['tan'], '#e49e5a': ['orange'], '#be9020': ['yellow'] };
+for (const [hex, ok_] of Object.entries(real)) ok(ok_.includes(colourName(hex)), `real card colour ${hex}: got ${colourName(hex)}, wanted ${ok_}`);
+const three = colourNames(['#1296dc', '#7ab4e8', '#175c8d']), v3 = [...three.values()];
+ok(new Set(v3).size === 3 && three.get('#7ab4e8') === 'light blue' && three.get('#175c8d') === 'dark blue' && three.get('#1296dc') === 'mid blue', `three blues told apart by lightness: ${v3}`);
+const four = [...colourNames(['#1296dc', '#7ab4e8', '#175c8d', '#d3e7f4']).values()];
+ok(new Set(four).size === 4, `four blues, one already "light blue": all different (${four})`);
+const txt = swapText(swapPlan(['#1296dc', '#7ab4e8', '#175c8d', '#d3e7f4', '#231d18', '#9b543f'])).join(' ');
+const names6 = txt.match(/#[0-9a-f]{6} \(([^)]*)\)/g).filter((x, i, a) => a.indexOf(x) === i).map((x) => x.replace(/.*\(|\)/g, ''));
+ok(names6.length === 6 && new Set(names6).size === 6 && !names6.includes('blue') && !names6.includes('brown'), `six colours in one plan, six different names, no bare blue or brown: ${names6}`);
 for (const bad of [[], 'x', ['red'], ['#12345'], [5], ['#aabbcc', '#AABBCC']]) {
   try { swapPlan(bad); ok(false, `accepted ${JSON.stringify(bad)}`); } catch (e) { ok(/colour/.test(e.message) && !/at .*\.js/.test(e.message), `message ${e.message}`); }
 }
