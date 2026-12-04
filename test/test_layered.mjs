@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { layeredCard, minWidth } from '../layered.js';
+import { layeredCard, minWidth, layerWarnings } from '../layered.js';
 import { isClosed, volume, bbox } from './meshcheck.mjs';
 import { decodePng } from './route/png.mjs';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -114,6 +114,16 @@ const judge = (label, nozzle, res, nx, ny, k, image) => {
 for (const nozzle of [0.4, 0.2]) for (const kind of ['a', 'b', 'c', 'd']) {
   const c = stripCase(kind, nozzle), res = layeredCard(c.image, c.layers, { palette: PAL.slice(0, 3), nozzle });
   judge(`strip ${kind} @ ${nozzle} nozzle`, nozzle, res, c.nx, c.ny, 1, c.image);
+}
+// A reading below the limit must be reported as such: with the clean-up stopped after 1 pass (maxPasses) the strip is still thin, the piece says so, and the warning texts come out.
+// (A page that always reported the full width, or never warned, fails these.)
+{
+  const c = stripCase('d', 0.4), short = layeredCard(c.image, c.layers, { palette: PAL.slice(0, 3), nozzle: 0.4, maxPasses: 1 }), full = layeredCard(c.image, c.layers, { palette: PAL.slice(0, 3), nozzle: 0.4 });
+  const thin = short.pieces.filter((p) => p.stats.neck < 0.8 - 1e-9), unsettled = short.pieces.filter((p) => p.stats.settled === false);
+  check(thin.length > 0 && unsettled.length > 0, `clean-up stopped after 1 pass: ${thin.length} piece(s) read a neck under 0.8 mm (${thin.map((p) => p.stats.neck.toFixed(2))}), ${unsettled.length} not settled`);
+  const w = layerWarnings(short.pieces, 0.4);
+  check(/holds on by a strip about 0\.\d\d mm wide \(under two nozzle widths, 0\.8 mm\): it may break off\./.test(w) && /was still changing when the clean-up stopped/.test(w), `warning text for the short run: ${w.trim().slice(0, 160)}`);
+  check(layerWarnings(full.pieces, 0.4) === '', 'the full clean-up of the same card gives no warning');
 }
 // Busy card: diagonal stripes at 30/45/60 degrees plus noise in the depth, 3 layers, through the whole clean-up (0.4 nozzle; the 0.2 run is 4 times the raster).
 {

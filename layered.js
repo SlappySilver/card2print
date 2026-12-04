@@ -115,6 +115,14 @@ function fixCorners(L, nx, ny, ring, mc) {
   return total;
 }
 
+// The plain warnings for the page: a piece that holds on by a strip under two nozzle widths, a piece whose clean-up did not settle.
+export function layerWarnings(pieces, nozzle) {
+  let w = '';
+  for (const pc of pieces) if (pc.stats.neck < 2 * nozzle - 1e-9) w += ` Warning: the ${pc.name} piece holds on by a strip about ${pc.stats.neck.toFixed(2)} mm wide (under two nozzle widths, ${(2 * nozzle).toFixed(1)} mm): it may break off.`;
+  for (const pc of pieces) if (pc.stats.settled === false) w += ` Warning: the ${pc.name} piece was still changing when the clean-up stopped; check its small parts and thin strips in the slicer preview.`;
+  return w;
+}
+
 export function layeredCard(image, layers, opts = {}) {
   const { palette, nozzle = 0.4 } = opts;
   const flat = flatCard(image, { palette, nozzle });
@@ -159,7 +167,7 @@ export function layeredCard(image, layers, opts = {}) {
     // Per pass: (1) cut-outs too narrow for a disc of two nozzle widths are filled, (2) solid cells in no solid disc (thin tails) are cut, (3) diagonal-only contacts are filled wide,
     // (4) every group of disc centres except the rim's is joined to another by the cheapest path and the discs along it filled (widens a thin neck, re-attaches an island at full width).
     // Thin tails are removed (fewer cells than widening them); parts that are thick but hang on a pinch are widened (removing them would lose the picture).
-    const kept = new Uint8Array(nx * ny), LIMIT = 40;
+    const kept = new Uint8Array(nx * ny), LIMIT = opts.maxPasses ?? 40;
     for (let it = 0; it < LIMIT && !settled; it++) {
       passes++; let ch0 = 0;
       const hole = Uint8Array.from(L, (v) => (v < 0 ? 1 : 0)), hf = discFit(hole, nx, ny, cw, ch, nozzle);
