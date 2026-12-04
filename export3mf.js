@@ -44,6 +44,39 @@ export function settingsJson(base, layer, rgb, nozzle = 0.4) {
 // columns = round(sqrt(n)), plus one when sqrt(n) rounds down. Plate k's objects sit at that offset.
 function plateGrid(n) { const v = Math.sqrt(n), r = Math.round(v); return v > r ? r + 1 : r; }
 
+/**
+ * The profile's filament-change G-code for more than 4 project filaments: filament f is AMS slot f % 4 (the T and M620/M621 lines), and
+ * a change that crosses into a higher band of 4 first pulls the filament back to the AMS (the profile's own end-of-print unload:
+ * M620 S255 ... T255 ... M621 S255), then pauses (M400 U1). The normal change after it then loads the new spool and purges it.
+ */
+export function swapChangeGcode(body, n) {
+  const out = body.split('\n').map((l) => (/^(M620 S|T|M621 S)\[next_extruder\]/.test(l) ? l.replace('[next_extruder]', '{next_extruder % 4}') : l)).join('\n');
+  if (out === body) throw new Error("the profile's change_filament_gcode has no M620/T/M621 [next_extruder] lines to remap");
+  const cross = Array.from({ length: Math.ceil(n / 4) - 1 }, (_, k) => `(previous_extruder < ${4 * k + 4} && next_extruder >= ${4 * k + 4})`).join(' || ');
+  return `{if previous_extruder >= 0 && next_extruder < 100 && (${cross})}
+; SWAP SPOOLS: pull back to the AMS, pause, then load and purge
+M204 S9000
+G1 Z{max_layer_z + 3.0} F1200
+G1 X70 F21000
+G1 Y245
+G1 Y265 F3000
+M400
+M106 P1 S0
+M106 P2 S0
+G1 X100 F12000
+M620 S255
+G1 X20 Y50 F12000
+G1 Y-3
+T255
+G1 X65 F12000
+G1 Y265
+G1 X100 F12000
+M621 S255
+M400 U1
+{endif}
+` + out;
+}
+
 /** Settings for several filaments: every per-filament list repeated, then given each colour. */
 export function multiFilamentSettings(base, filamentKeys, layer, rgbs, nozzle = 0.4) {
   const cfg = JSON.parse(settingsJson(base, layer, rgbs[0], nozzle));
@@ -55,7 +88,37 @@ export function multiFilamentSettings(base, filamentKeys, layer, rgbs, nozzle = 
   cfg.filament_map = rgbs.map(() => '1');
   cfg.flush_volumes_matrix = rgbs.flatMap((_, i) => rgbs.map((__, j) => (i === j ? '0' : '280')));
   cfg.flush_volumes_vector = Array(2 * n).fill('140');
+  if (n > 4) cfg.change_filament_gcode = swapChangeGcode(cfg.change_filament_gcode, n);
   return JSON.stringify(cfg, null, 4);
+}
+
+/**
+ * Colour swaps. More colours than the printer has slots: each extra band of colours gets its OWN project filaments (band 1 = 5-8,
+ * band 2 = 9-12; multiFilamentSettings makes them from the full colour list) and the filament-change G-code maps them back onto the
+ * 4 slots. The pause lives in that change G-code: where a change crosses into a new band the printer first pulls the filament back
+ * to the AMS (the profile's own end-of-print unload), then pauses (M400 U1), then the normal change loads and purges the new spool
+ * from its slot. So whatever slot was loaded, the nozzle is empty at the pause and every slot of the new band is really loaded.
+ * `pauses: [{ topZ }]` (6th argument `{ pauses }`) says where each band starts; an item's `filament` 1..4 is then lifted by 4 per band
+ * its top reaches into. Rule checked (bandStarts): layers end at initial_layer_print_height, then every layer_height, so a pause sits
+ * on such a top, above the first layer, not above the model top; rising order. The band starts one layer below its topZ.
+ * No pauses: the file is byte-for-byte what it was.
+ */
+function bandStarts(pauses, settings, topOfModel) {
+  const cfg = JSON.parse(settings), layer = +cfg.layer_height, first = +cfg.initial_layer_print_height;
+  if (!(layer > 0) || !(first > 0)) throw new Error('pauses need layer_height and initial_layer_print_height in the project settings');
+  if ((cfg.filament_colour || []).length <= 4) throw new Error('pauses need the swap settings: give multiFilamentSettings every colour of the card (more than 4), not just the first four');
+  let prev = -Infinity;
+  const tops = Array.from({ length: Math.round((topOfModel - first) / layer) + 1 }, (_, i) => +(first + i * layer).toFixed(4));
+  return pauses.map(({ topZ }) => {
+    if (typeof topZ !== 'number' || !isFinite(topZ)) throw new Error(`pause topZ must be a number in mm, got ${topZ}`);
+    if (topZ <= first + 1e-6) throw new Error(`pause at ${topZ} mm is at or below the first layer (top ${first} mm): nothing has been printed yet to swap after`);
+    if (topZ > topOfModel + 1e-6) throw new Error(`pause at ${topZ} mm is above the model top (${f(topOfModel)} mm): there is no layer there`);
+    const k = (topZ - first) / layer;
+    if (Math.abs(k - Math.round(k)) > 1e-6) throw new Error(`pause at ${topZ} mm is not on a layer boundary: layers end at ${first}, then every ${layer} mm (nearest: ${tops.reduce((a, t) => Math.abs(t - topZ) < Math.abs(a - topZ) ? t : a)} mm)`);
+    if (topZ <= prev + 1e-6) throw new Error(`pauses must be in rising order, one per layer (${topZ} after ${prev})`);
+    prev = topZ;
+    return topZ - layer;
+  });
 }
 
 /**
@@ -63,14 +126,23 @@ export function multiFilamentSettings(base, filamentKeys, layer, rgbs, nozzle = 
  * Items of one plate sharing a `group` become ONE object whose parts (each on its own filament) sit at the group's first cx, cy;
  * the slicer then sees one object (separate overlapping objects fail its G-code conflict check). Writes one .3mf Bambu Studio opens as a project: every plate, each object on its plate's filament.
  */
-export async function projectFile(JSZip, plates, settings, bed = 256, scale = 1) {
+export async function projectFile(JSZip, plates, settings, bed = 256, scale = 1, opts = {}) {
+  const topOf = (m) => { let t = 0; for (let v = 2; v < m.verts.length; v += 3) t = Math.max(t, m.verts[v] * scale); return t; };
+  const pauses = (Array.isArray(opts) ? opts : opts?.pauses) || [];
+  const starts = pauses.length ? bandStarts(pauses, settings, Math.max(0, ...plates.flatMap((pl) => pl.items.map((it) => topOf(it.mesh))))) : [];
+  const nFil = starts.length ? JSON.parse(settings).filament_colour.length : 0;
 
   const objects = [], groups = new Map(), objIndex = new Map(), items = [], perPlate = plates.map(() => []), instances = new Map();
   const cols = plateGrid(plates.length), stride = bed * 1.2;
   plates.forEach((pl, k) => {
     const ox = (k % cols) * stride, oy = -Math.floor(k / cols) * stride;
     for (const it of pl.items) {
-      const fil = it.filament ?? pl.filament, key = it.key + '|' + fil;
+      let fil = it.filament ?? pl.filament;
+      if (starts.length) {   // lift into the band the part's top reaches
+        fil += 4 * starts.filter((b) => b < topOf(it.mesh) - 1e-6).length;
+        if (fil > nFil) throw new Error(`"${it.label}" needs filament ${fil} but the settings hold ${nFil} colours`);
+      }
+      const key = it.key + '|' + fil;
       // refuse anything off the plate in plain words (4 layered pieces side by side already ran off it: slicer error -52)
       const gx = it.group ? (groups.get(k + '|' + it.group)?.x ?? it.cx + ox) - ox : it.cx, gy = it.group ? (groups.get(k + '|' + it.group)?.y ?? it.cy + oy) - oy : it.cy;
       for (let v = 0; v < it.mesh.verts.length; v += 3) {
